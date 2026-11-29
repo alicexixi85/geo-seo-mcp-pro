@@ -4,11 +4,17 @@
 
 🌐 **English** | **[简体中文说明与国内支付宝购买入口（无需外币卡）](README_ZH.md)**
 
-An open-source [Model Context Protocol](https://modelcontextprotocol.io) server that checks whether a public website can be **read and cited by AI search engines** (ChatGPT Search, Perplexity, Claude) as well as classic search.
+We ran this open-source [MCP](https://modelcontextprotocol.io) check against our own site after a silent deploy rollback and caught two `FAIL`s that browser tests missed: our trial page's `canonical` and `og:url` pointed to another host (we rolled back the deploy, so the live URL now passes 4/4; output below is from before the fix). Five checks, no API key, Python 3.10+.
 
-Ask your assistant *"Is example.com ready for AI search?"* and it runs five rule-based checks and returns a prioritized fix list. No API keys, no account, no dependencies beyond Python 3.10+.
-
-**No install? Try the free web version:** [AI Crawler Checker](https://usethelever.com/tools/ai-crawler-checker) runs the core checks in your browser.
+```text
+$ python3 server.py --check https://replay.usethelever.com/mds/en/trial
+  "summary": {"PASS": 3, "WARN": 1, "FAIL": 2, "UNMEASURED": 0, "INFO": 0},
+  "fix_first": [
+    "[structured_data_and_canonical] FAIL: canonical points to another host (usethelever.com); answer engines may attribute this page elsewhere.",
+    "[structured_data_and_canonical] FAIL: og:url points to another host (usethelever.com); answer engines may attribute this page elsewhere.",
+    "[structured_data_and_canonical] WARN: no JSON-LD found in the initial HTML. ..."
+  ],
+```
 
 **Try it in 10 seconds (no MCP client needed):**
 
@@ -17,7 +23,21 @@ git clone https://github.com/alicexixi85/geo-seo-mcp-pro.git && cd geo-seo-mcp-p
 python3 server.py --check https://your-site.com
 ```
 
+**No install? Try the free web version:** [AI Crawler Checker](https://usethelever.com/tools/ai-crawler-checker) runs the core checks in your browser.
+
 Listed in the [official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=geo-seo-mcp-pro) as `io.github.alicexixi85/geo-seo-mcp-pro` and on [Glama](https://glama.ai/mcp/servers/alicexixi85/geo-seo-mcp-pro).
+
+## Five-site live check (run 2026-11-29)
+
+Output from `python3 server.py --check <url>` run on November 29, 2026:
+
+| Public site | PASS | WARN | FAIL | Top `fix_first` finding |
+|---|---|---|---|---|
+| `en.usethelever.com` | 4 | 1 | 0 | `sitemap` lists URLs on other hosts |
+| `react-saas.com` | 2 | 3 | 1 | `/llms.txt` not available; no JSON-LD, `canonical`, or `og:url` in initial HTML |
+| `saasstarter.work` | 3 | 2 | 1 | `/llms.txt` not available; no `canonical` or `og:url` |
+| `positivustheme.vercel.app` | 1 | 1 | 2 | `/llms.txt` not available; `/sitemap.xml` 404; `/robots.txt` not found |
+| `saastart.app` | 0 | 4 | 2 | `/llms.txt` not available; `/sitemap.xml` 404; `/robots.txt` not found; no JSON-LD |
 
 ## Tools
 
@@ -68,20 +88,6 @@ python3 server.py --check https://example.com
 - "Run a quick readiness report for https://example.com and tell me the three fixes that matter most."
 - "Does my robots.txt block OAI-SearchBot or PerplexityBot on /pricing?"
 - "Is my canonical tag pointing somewhere it shouldn't?"
-
-## Real example: it caught a bug on our own site
-
-We ran it against our own product pages. The landing page passed, but the free-trial URL failed two checks: its `canonical` and `og:url` pointed to a different host, because a deployment had silently replaced the page with the site's fallback homepage. Answer engines would have attributed that URL to the wrong page. The fix was a rollback; the check now passes.
-
-```text
-$ python3 server.py --check https://replay.usethelever.com/mds/en/trial
-  "summary": {"PASS": 3, "WARN": 1, "FAIL": 2, "UNMEASURED": 0, "INFO": 0},
-  "fix_first": [
-    "[structured_data_and_canonical] FAIL: canonical points to another host (usethelever.com); answer engines may attribute this page elsewhere.",
-    "[structured_data_and_canonical] FAIL: og:url points to another host (usethelever.com); answer engines may attribute this page elsewhere.",
-    "[structured_data_and_canonical] WARN: no JSON-LD found in the initial HTML. ..."
-  ],
-```
 
 Background on the five checks: [Is your site invisible to ChatGPT Search? Five checks you can run in a minute](https://dev.to/alicexixi85/is-your-site-invisible-to-chatgpt-search-five-checks-you-can-run-in-a-minute-1a18).
 
