@@ -1,0 +1,8 @@
+{
+  "latest_version": "2.4.1",
+  "released_at": "2026-12-03",
+  "highlights": "新增类似应用商店的免费升级红点自动提醒（终端与 AI 对话双通道，24小时轻量缓存）；零参数自动识别 Python 3.11/3.12 + 国内镜像秒装；新增 30 秒一键命令行体检、百度/豆包爬虫与自定义域名托管店铺识别。",
+  "skillpay_url": "https://skillpay.alipay.com/public/junbo-skills",
+  "upgrade_steps_zh": "打开支付宝 SkillPay 网页右上角点「消费者」→「我的技能」，找到已购商品无需二次付款，直接重新下载最新 ZIP 覆盖即可。",
+  "gumroad_url": "https://shop.usethelever.com/l/geo-seo-mcp-pro"
+}
