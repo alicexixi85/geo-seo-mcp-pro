@@ -16,12 +16,12 @@ import ipaddress
 import json
 import re
 import socket
+import ssl
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import urllib.robotparser
 
 from mcp_stdio import StdioServer
 
@@ -29,6 +29,7 @@ VERSION = "1.0.0"
 USER_AGENT = "GEO-SEO-Readiness-MCP-Lite/1.0 (+https://github.com/alicexixi85/geo-seo-mcp-pro)"
 TIMEOUT = 10
 MAX_BYTES = 4 * 1024 * 1024
+MAX_REDIRECTS = 8
 
 AI_SEARCH_BOTS = ["OAI-SearchBot", "PerplexityBot", "Claude-SearchBot"]
 AI_TRAINING_BOTS = ["GPTBot", "ClaudeBot", "Google-Extended", "CCBot"]
@@ -62,27 +63,77 @@ def _assert_public(host: str) -> None:
             raise ValueError(f"Refusing to fetch non-public address {ip} for host {host}")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Disable automatic redirects so each hop passes SSRF validation."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_SSL_CONTEXT = ssl.create_default_context()
+_SSL_CONTEXT.options |= getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0)
+_NO_REDIRECT_OPENER = urllib.request.build_opener(
+    urllib.request.HTTPSHandler(context=_SSL_CONTEXT),
+    _NoRedirect,
+)
+
+
 def _fetch(url: str, accept: str = "*/*") -> dict:
-    url = _normalize(url)
-    _assert_public(urllib.parse.urlparse(url).hostname)
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept,
-                                                "Accept-Encoding": "identity"})
+    orig = _normalize(url)
+    cur = orig
+    _assert_public(urllib.parse.urlparse(cur).hostname)
     started = time.monotonic()
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            ttfb_ms = round((time.monotonic() - started) * 1000)
-            body = resp.read(MAX_BYTES + 1)
-            return {"url": url, "final_url": resp.geturl(), "status": resp.status,
+    for _ in range(MAX_REDIRECTS + 1):
+        req = urllib.request.Request(
+            cur,
+            headers={"User-Agent": USER_AGENT, "Accept": accept, "Accept-Encoding": "identity"},
+        )
+        try:
+            with _NO_REDIRECT_OPENER.open(req, timeout=TIMEOUT) as resp:
+                ttfb_ms = round((time.monotonic() - started) * 1000)
+                body = resp.read(MAX_BYTES + 1)
+                return {
+                    "url": orig, "final_url": resp.geturl(), "status": resp.status,
                     "content_type": resp.headers.get("Content-Type", ""),
                     "truncated": len(body) > MAX_BYTES, "body": body[:MAX_BYTES],
-                    "ttfb_ms": ttfb_ms, "error": None}
-    except urllib.error.HTTPError as exc:
-        return {"url": url, "final_url": url, "status": exc.code,
-                "content_type": exc.headers.get("Content-Type", "") if exc.headers else "",
-                "truncated": False, "body": b"", "ttfb_ms": None, "error": f"HTTP {exc.code}"}
-    except Exception as exc:  # timeouts, TLS errors, DNS
-        return {"url": url, "final_url": url, "status": None, "content_type": "",
-                "truncated": False, "body": b"", "ttfb_ms": None, "error": str(exc)}
+                    "ttfb_ms": ttfb_ms, "error": None,
+                }
+        except urllib.error.HTTPError as exc:
+            loc = exc.headers.get("Location") if exc.headers else None
+            code = exc.code
+            ctype = exc.headers.get("Content-Type", "") if exc.headers else ""
+            exc.close()
+            if code in (301, 302, 303, 307, 308) and loc:
+                nxt = urllib.parse.urljoin(cur, loc.strip())
+                parsed = urllib.parse.urlparse(nxt)
+                if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                    raise ValueError(f"Unsafe or invalid redirect target: {nxt}")
+                _assert_public(parsed.hostname)
+                cur = nxt
+                continue
+            return {
+                "url": orig, "final_url": cur, "status": code,
+                "content_type": ctype, "truncated": False, "body": b"",
+                "ttfb_ms": None, "error": f"HTTP {code}",
+            }
+        except ValueError:
+            raise
+        except Exception as exc:  # timeouts, TLS errors, DNS
+            return {
+                "url": orig, "final_url": cur, "status": None,
+                "content_type": "", "truncated": False, "body": b"",
+                "ttfb_ms": None, "error": str(exc),
+            }
+    return {
+        "url": orig, "final_url": cur, "status": None,
+        "content_type": "", "truncated": False, "body": b"",
+        "ttfb_ms": None, "error": f"Too many redirects (> {MAX_REDIRECTS})",
+    }
+
+
+def _is_unmeasured_status(status: int | None) -> bool:
+    """True unless the response definitively returned 200 or 404/410."""
+    return status not in (200, 404, 410)
 
 
 def _origin(url: str) -> str:
@@ -97,19 +148,91 @@ def _text(body: bytes) -> str:
 
 
 # ---------------------------------------------------------------- checks
+def _parse_robots_groups(robots_text: str) -> list[tuple[list[str], list[tuple[str, str]]]]:
+    """Parse robots.txt into [(user_agents, [(directive, pattern), ...]), ...]."""
+    groups: list[tuple[list[str], list[tuple[str, str]]]] = []
+    agents: list[str] = []
+    rules: list[tuple[str, str]] = []
+    saw_rule = False
+    for raw in robots_text.lstrip("\ufeff").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if ":" not in line:
+            continue
+        key, val = (p.strip() for p in line.split(":", 1))
+        key = key.lower()
+        if key == "user-agent":
+            if saw_rule and agents:
+                groups.append((agents, rules))
+                agents, rules, saw_rule = [], [], False
+            if val:
+                agents.append(val.lower())
+        elif key in ("allow", "disallow") and agents:
+            rules.append((key, val))
+            saw_rule = True
+    if agents:
+        groups.append((agents, rules))
+    return groups
+
+
+def _robots_match(pattern: str, target: str) -> bool:
+    if not pattern:
+        return False
+    end_anchor = pattern.endswith("$")
+    core = pattern[:-1] if end_anchor else pattern
+    regex = "^" + ".*".join(re.escape(part) for part in core.split("*")) + ("$" if end_anchor else "")
+    return re.match(regex, target) is not None
+
+
+def _robots_allowed(groups: list[tuple[list[str], list[tuple[str, str]]]], bot: str, page_url: str) -> bool:
+    """Evaluate parsed robots.txt groups per RFC 9309 longest-match precedence."""
+    parsed = urllib.parse.urlparse(page_url)
+    base = page_url.split("#", 1)[0]
+    has_empty_q = "?" in base and not parsed.query
+    target = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else ("?" if has_empty_q else ""))
+    bot_l = bot.lower()
+    best_len = 0
+    matched_rules: list[tuple[str, str]] = []
+    wildcard_rules: list[tuple[str, str]] = []
+    for agents, rules in groups:
+        if "*" in agents:
+            wildcard_rules.extend(rules)
+        tok_lens = [
+            len(tok)
+            for ua in agents if ua != "*"
+            for tok in (ua.split("/", 1)[0].strip(),)
+            if tok and bot_l.startswith(tok)
+        ]
+        if tok_lens:
+            g_len = max(tok_lens)
+            if g_len > best_len:
+                best_len = g_len
+                matched_rules = list(rules)
+            elif g_len == best_len:
+                matched_rules.extend(rules)
+    active = matched_rules if best_len > 0 else wildcard_rules
+    best_score: tuple[int, int] | None = None
+    for kind, pattern in active:
+        if kind == "disallow" and not pattern:
+            continue
+        if _robots_match(pattern, target):
+            score = (len(pattern), 1 if kind == "allow" else 0)
+            if best_score is None or score > best_score:
+                best_score = score
+    return best_score is None or best_score[1] == 1
+
+
 def check_ai_crawler_access(url: str) -> dict:
     page = _normalize(url)
     robots_url = _origin(page) + "/robots.txt"
     res = _fetch(robots_url, "text/plain")
     findings = []
     if res["status"] == 200:
-        rp = urllib.robotparser.RobotFileParser()
         robots = _text(res["body"])
-        rp.parse(robots.splitlines())
+        groups = _parse_robots_groups(robots)
         policy = {}
         for group, bots in (("ai_search", AI_SEARCH_BOTS), ("ai_training", AI_TRAINING_BOTS),
                             ("classic_search", CLASSIC_SEARCH_BOTS)):
-            policy[group] = {b: ("allowed" if rp.can_fetch(b, page) else "blocked") for b in bots}
+            policy[group] = {b: ("allowed" if _robots_allowed(groups, b, page) else "blocked") for b in bots}
         blocked_search = [b for b, v in policy["ai_search"].items() if v == "blocked"]
         if blocked_search:
             findings.append(f"FAIL: robots.txt blocks AI search crawlers {blocked_search}; these engines cannot cite this page.")
@@ -139,6 +262,9 @@ def check_llms_txt(url: str) -> dict:
     res = _fetch(llms_url, "text/plain, text/markdown")
     findings = []
     out = {"llms_url": llms_url, "status": res["status"] or res["error"], "content_type": res["content_type"]}
+    if _is_unmeasured_status(res["status"]):
+        out["findings"] = [f"UNMEASURED: /llms.txt returned {res['status'] or res['error']}; could not verify availability."]
+        return out
     if res["status"] != 200:
         findings.append("FAIL: /llms.txt not available. Add a short Markdown index of your key pages for AI agents.")
         out["findings"] = findings
@@ -266,6 +392,9 @@ def check_sitemap(url: str, sitemap_url: str | None = None) -> dict:
     target = candidates[0]
     res = _fetch(target, "application/xml, text/xml")
     out = {"sitemap_url": target, "declared": candidates, "status": res["status"] or res["error"]}
+    if _is_unmeasured_status(res["status"]):
+        out["findings"] = [f"UNMEASURED: sitemap returned {res['status'] or res['error']}; could not verify availability."]
+        return out
     if res["status"] != 200:
         out["findings"] = [f"FAIL: sitemap not reachable ({res['status'] or res['error']})."]
         return out
@@ -282,7 +411,8 @@ def check_sitemap(url: str, sitemap_url: str | None = None) -> dict:
         findings.append(f"PASS: {kind} with {len(locs)} <loc> entries.")
     if res["truncated"]:
         findings.append("INFO: sitemap larger than 4 MiB; only the first 4 MiB were read.")
-    foreign = [h for h in hosts if h != urllib.parse.urlparse(target).netloc]
+    sitemap_host = urllib.parse.urlparse(res["final_url"] or target).netloc
+    foreign = [h for h in hosts if h != sitemap_host]
     if foreign:
         findings.append(f"WARN: sitemap lists URLs on other hosts {foreign[:5]}.")
     out.update({"type": kind, "loc_count": len(locs), "sample": locs[:10], "hosts": hosts, "findings": findings})
