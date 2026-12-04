@@ -27,6 +27,27 @@ python3 server.py --check https://your-site.com
 
 Listed in the [official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=geo-seo-mcp-pro) as `io.github.alicexixi85/geo-seo-mcp-pro` and on [Glama](https://glama.ai/mcp/servers/alicexixi85/geo-seo-mcp-pro).
 
+## 32-agency live benchmark (run 2026-12-03)
+
+On December 3, 2026 (`12:42 EST`), we ran `python3 server.py --check` across **32 live agency websites** after shipping HTTP `308` redirect following (with per-hop SSRF validation), RFC 9309 query-path robots matching (`Disallow: /?`), and honest `UNMEASURED` status handling for WAF/CDN `202` challenges (`9 / 9` unit tests passing on `main`):
+
+- **`0 / 32`** blocked AI search crawlers (`OAI-SearchBot`, `PerplexityBot`, `Claude-SearchBot`) in `robots.txt` (`3 / 32` blocked AI training bots)
+- **`18 / 32`** returned `404` on `/llms.txt`, and **`1 / 32`** returned `HTTP 200` with `text/html` instead of plain text
+- **`13 / 32`** had zero JSON-LD structured data blocks
+- **`6 / 32`** missed `<link rel="canonical">`, and **`3 / 32`** pointed canonical off-host
+- **`10 / 32`** had homepage TTFB `> 1,500 ms` (median TTFB: **`1,310 ms`**)
+- **`11 / 32`** passed with zero failures
+
+## Free Lite vs. Commercial Suite (`$49` — `$34.30` with `LAUNCH30`)
+
+| Need | Open-Source Lite (`$0`, this repo) | Commercial Suite v2.2 (`$49`, code `LAUNCH30` = `$34.30`) |
+| --- | --- | --- |
+| Terminal & MCP checks (`server.py --check`) | Yes (initial HTML) | Yes + headless-Chromium SPA rendering & `X-Robots-Tag` / `noai` header checks |
+| Browser quick check (zero signup) | [AI Crawler Checker](https://usethelever.com/tools/ai-crawler-checker) | Included + weighted two-site competitor comparison |
+| Client-ready audit deliverables | Raw JSON only | 4-page bilingual (`zh-CN` / `en`) white-label A4 PDF ([sample PDF](GEO_SEO_MCP_2_1_Sample_4Page_Audit_Report.pdf) · [web copy](https://usethelever.com/tools/sample-audit-report.pdf)) |
+| Ready-to-deploy fix patches | DIY | 5 patches (`robots.txt`, `llms.txt`, `llms-full.txt`, `schema.jsonld`, `head-meta.html`) |
+| Commercial agency license | MIT Lite server | Agency delivery license -> [Get Commercial Suite](https://shop.usethelever.com/l/geo-seo-mcp-pro?utm_source=github&utm_medium=readme_table&utm_campaign=geo_v22) |
+
 ## Five-site live check (run 2026-11-29)
 
 Output from `python3 server.py --check <url>` run on November 29, 2026:
